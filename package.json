@@ -1,0 +1,13 @@
+{
+  "name": "github-finder",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Full-stack GitHub Finder served as a single dynamic Node.js Web Service on Render.",
+  "engines": {
+    "node": ">=20.19.0"
+  },
+  "scripts": {
+    "build": "npm install --prefix backend && npm install --include=dev --prefix frontend && npm run build --prefix frontend",
+    "start": "npm start --prefix backend"
+  }
+}

@@ -1,5 +1,8 @@
 import express from 'express';
 import cors from 'cors';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   PORT,
   GITHUB_TOKEN,
@@ -10,49 +13,50 @@ import { connectMongo, getMongoStatus, closeMongo } from './services/mongo.js';
 import { initRedis, getRedisStatus } from './services/redis.js';
 import githubRoutes from './routes/github.js';
 
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const FRONTEND_DIST = path.resolve(__dirname, '../frontend/dist');
+const HAS_FRONTEND_BUILD = fs.existsSync(path.join(FRONTEND_DIST, 'index.html'));
+
 const app = express();
 app.set('trust proxy', 1);
 
+// Allow same-origin requests automatically (critical for DELETE /api/history on Render),
+// plus any configured CORS_ORIGIN entries and localhost dev origins.
 app.use(
-  cors({
-    origin(origin, callback) {
-      // Allow non-browser requests (curl, server-to-server)
-      if (!origin) return callback(null, true);
-      const normalizedOrigin = origin.replace(/\/+$/, '');
-      if (CONFIGURED_ORIGINS.length > 0) {
-        if (
-          CONFIGURED_ORIGINS.includes('*') ||
-          CONFIGURED_ORIGINS.includes(normalizedOrigin)
-        ) {
-          return callback(null, true);
-        }
-        return callback(new Error('Origin not allowed by CORS'));
-      }
-      if (DEFAULT_DEV_ORIGINS.includes(normalizedOrigin)) {
-        return callback(null, true);
-      }
-      return callback(null, false);
-    },
-    methods: ['GET', 'DELETE', 'OPTIONS'],
+  cors((req, callback) => {
+    const rawOrigin = req.headers.origin;
+    if (!rawOrigin) {
+      return callback(null, { origin: true, methods: ['GET', 'DELETE', 'OPTIONS'] });
+    }
+
+    const normalizedOrigin = rawOrigin.replace(/\/+$/, '');
+    const host = req.get('host');
+    const sameOrigin = host && normalizedOrigin === `${req.protocol}://${host}`;
+
+    if (sameOrigin || DEFAULT_DEV_ORIGINS.includes(normalizedOrigin)) {
+      return callback(null, { origin: true, methods: ['GET', 'DELETE', 'OPTIONS'] });
+    }
+
+    if (
+      CONFIGURED_ORIGINS.length > 0 &&
+      (CONFIGURED_ORIGINS.includes('*') || CONFIGURED_ORIGINS.includes(normalizedOrigin))
+    ) {
+      return callback(null, { origin: true, methods: ['GET', 'DELETE', 'OPTIONS'] });
+    }
+
+    return callback(new Error('Origin not allowed by CORS'));
   })
 );
 
 app.use(express.json());
-
-// Root status endpoint (friendly response when visiting the backend URL directly)
-app.get('/', (req, res) => {
-  res.json({
-    service: 'GitHub Finder API',
-    status: 'ok',
-    health: '/api/health',
-  });
-});
 
 // GET /api/health
 app.get('/api/health', (req, res) => {
   res.json({
     status: 'ok',
     timestamp: new Date().toISOString(),
+    frontendBuilt: HAS_FRONTEND_BUILD,
     services: {
       mongodb: getMongoStatus(),
       redis: getRedisStatus(),
@@ -63,13 +67,31 @@ app.get('/api/health', (req, res) => {
   });
 });
 
-// Mount feature routes
+// Mount feature API routes
 app.use('/api', githubRoutes);
 
-// Unknown API route handler
+// Unknown API route handler (must stay before SPA fallback)
 app.use('/api/*', (req, res) => {
   res.status(404).json({ error: 'API route not found.' });
 });
+
+// Serve built React frontend as part of the single dynamic Web Service
+if (HAS_FRONTEND_BUILD) {
+  app.use(express.static(FRONTEND_DIST));
+
+  // SPA fallback for all non-API GET routes
+  app.get('*', (req, res) => {
+    res.sendFile(path.join(FRONTEND_DIST, 'index.html'));
+  });
+} else {
+  app.get('/', (req, res) => {
+    res.json({
+      service: 'GitHub Finder API',
+      status: 'ok',
+      health: '/api/health',
+    });
+  });
+}
 
 // Global error handler (including CORS rejections)
 app.use((err, req, res, next) => {
@@ -84,7 +106,10 @@ app.use((err, req, res, next) => {
 initRedis();
 
 const server = app.listen(PORT, '0.0.0.0', () => {
-  console.log(`[server] GitHub Finder API listening on http://0.0.0.0:${PORT}`);
+  console.log(`[server] GitHub Finder running on http://0.0.0.0:${PORT}`);
+  if (HAS_FRONTEND_BUILD) {
+    console.log(`[server] Serving frontend build from ${FRONTEND_DIST}`);
+  }
   connectMongo();
 });
 

@@ -136,21 +136,20 @@ Configure these in your operating system or hosting platform (do not commit cred
 - `GET /api/history` — Retrieve recent search history (if MongoDB is connected).
 - `DELETE /api/history` — Clear search history (if MongoDB is connected).
 
-## Deploying on Render
+## Deploying on Render (Single Dynamic Web Service)
 
-This repository includes a `render.yaml` Blueprint for deploying both services on Render:
+Everything runs inside **one single Node.js Web Service** — Express serves both `/api/*` and the built React frontend from the same URL (no separate static site or CORS setup required).
 
-1. Push this repository to GitHub or GitLab (`.gitignore` excludes `node_modules/` and `dist/`).
-2. In the Render dashboard, choose **New → Blueprint** and select this repository.
-3. During setup (or in each service's **Environment** tab), fill in:
-   - **`github-finder-api` (Web Service)**:
-     - `CORS_ORIGIN`: your deployed frontend URL (e.g. `https://github-finder-web.onrender.com`, without trailing slash).
-     - Optional: `GITHUB_TOKEN`, `MONGODB_URI`, `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`.
-   - **`github-finder-web` (Static Site)**:
-     - `VITE_API_BASE_URL`: your deployed backend URL ending in `/api` (e.g. `https://github-finder-api.onrender.com/api`).
-4. After setting `VITE_API_BASE_URL` on `github-finder-web`, trigger a **Manual Deploy → Clear build cache & deploy** so Vite embeds the production API URL into the bundle.
+1. In [dashboard.render.com](https://dashboard.render.com), click **New + → Web Service** (or **New + → Blueprint** to auto-read `render.yaml`).
+2. Select this repository (`main` branch), leave **Root Directory** blank, and set:
+   - **Build Command:** `npm run build`
+   - **Start Command:** `npm start`
+   - **Health Check Path:** `/api/health`
+3. Optional environment variables (the app works without them):
+   - `GITHUB_TOKEN`, `MONGODB_URI`, `MONGODB_DB`, `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`, `CACHE_TTL_SECONDS`.
+4. Click **Deploy Web Service**. Your entire dynamic app will be live at one URL.
 
-> **Note:** On Render's free plan, the backend Web Service spins down after inactivity, so the first request after idle may take ~30–60 seconds to wake up.
+> **Note:** On Render's free plan, the Web Service spins down after inactivity, so the first request after idle may take ~30–60 seconds to wake up.
 
 ## GitHub API Notes
 

@@ -1,8 +1,7 @@
-// Configurable backend API base URL
-export const API_BASE = (import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000/api').replace(
-  /\/+$/,
-  ''
-);
+// Use explicit VITE_API_BASE_URL when set; otherwise same-origin '/api' in production
+// and localhost Express server during Vite local development.
+const defaultApiBase = import.meta.env.DEV ? 'http://localhost:5000/api' : '/api';
+export const API_BASE = (import.meta.env.VITE_API_BASE_URL || defaultApiBase).replace(/\/+$/, '');
 
 export const STORAGE_KEY = 'github_finder_preferences_v1';
 
