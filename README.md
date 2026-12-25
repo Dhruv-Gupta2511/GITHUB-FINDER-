@@ -29,10 +29,30 @@ github-finder/
     src/
       main.jsx
       App.jsx
+      config.js
       style.css
+      components/
+        CursorGlow.jsx
+        Navbar.jsx
+        ProfileCard.jsx
+        RepoCard.jsx
+        SettingsDrawer.jsx
+      hooks/
+        useMotionPreference.js
+      utils/
+        format.js
   backend/
     package.json
+    config.js
     server.js
+    routes/
+      github.js
+    services/
+      github.js
+      mongo.js
+      redis.js
+  render.yaml
+  .gitignore
   README.md
 ```
 
