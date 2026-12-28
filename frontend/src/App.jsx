@@ -570,7 +570,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={handleClearRecentSearches}
-                  className="ml-1 cursor-pointer text-[11px] font-medium text-muted underline-offset-2 transition-colors hover:text-[var(--accent-light)] hover:underline"
+                  className="ml-1 cursor-pointer text-[11px] font-medium text-muted underline-offset-2 transition-colors hover:text-(--accent-light) hover:underline"
                 >
                   Clear
                 </button>
