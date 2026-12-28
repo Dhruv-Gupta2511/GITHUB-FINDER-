@@ -17,11 +17,65 @@ import ProfileCard from './components/ProfileCard.jsx';
 import RepoCard from './components/RepoCard.jsx';
 import SettingsDrawer from './components/SettingsDrawer.jsx';
 
+const TRY_USERS = ['torvalds', 'gaearon', 'sindresorhus', 'Dhruv-Gupta2511'];
+const RECENT_STORAGE_KEY = 'gh_finder_recent_searches';
+const MAX_RECENT_SEARCHES = 5;
+const SCOPES = [
+  { id: 'all', label: 'All' },
+  { id: 'users', label: 'Users' },
+  { id: 'orgs', label: 'Orgs' },
+];
+
+// Deterministic muted contribution-heatmap strip data (52 cols x 7 rows)
+const HEATMAP_COLS = 52;
+const HEATMAP_ROWS = 7;
+const HEATMAP_CELLS = Array.from({ length: HEATMAP_COLS * HEATMAP_ROWS }, (_, i) => {
+  const col = Math.floor(i / HEATMAP_ROWS);
+  const row = i % HEATMAP_ROWS;
+  const seed = Math.sin(col * 12.9898 + row * 78.233) * 43758.5453;
+  const frac = seed - Math.floor(seed);
+  const level = frac > 0.84 ? 3 : frac > 0.62 ? 2 : frac > 0.36 ? 1 : 0;
+  return { col, row, level };
+});
+
+function loadRecentSearches() {
+  try {
+    const raw = window.localStorage.getItem(RECENT_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set();
+    const cleaned = [];
+    for (const item of parsed) {
+      const name = String(item || '').trim().replace(/^@/, '');
+      if (!name) continue;
+      const key = name.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      cleaned.push(name);
+      if (cleaned.length >= MAX_RECENT_SEARCHES) break;
+    }
+    return cleaned;
+  } catch {
+    return [];
+  }
+}
+
+function saveRecentSearches(items) {
+  try {
+    window.localStorage.setItem(RECENT_STORAGE_KEY, JSON.stringify(items));
+  } catch {
+    // Ignore storage quota or private mode failures
+  }
+}
+
 export default function App() {
   const [prefs, setPrefs] = useState(loadPreferences);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
   const [query, setQuery] = useState('');
+  const [scope, setScope] = useState('all');
+  const [recentSearches, setRecentSearches] = useState(loadRecentSearches);
   const [validationError, setValidationError] = useState('');
   const [apiError, setApiError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -41,6 +95,10 @@ export default function App() {
   const searchInputRef = useRef(null);
   const abortRef = useRef(null);
   const canAnimate = useMotionPreference();
+  const isMac = useMemo(
+    () => typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || ''),
+    []
+  );
 
   // Apply palette & display mode to <html> immediately
   useEffect(() => {
@@ -100,9 +158,57 @@ export default function App() {
     };
   }, [fetchHealth, fetchHistory]);
 
+  // Focus search input with "/" or Cmd/Ctrl+K when not already typing in a field
+  useEffect(() => {
+    const handleKeyDown = (e) => {
+      const target = e.target;
+      const tag = target?.tagName?.toLowerCase();
+      const isEditable =
+        tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable;
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+        return;
+      }
+
+      if (e.key === '/' && !isEditable && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, []);
+
+  const recordRecentSearch = useCallback((username) => {
+    const cleaned = String(username || '').trim().replace(/^@/, '');
+    if (!cleaned) return;
+    setRecentSearches((prev) => {
+      const next = [
+        cleaned,
+        ...prev.filter((item) => item.toLowerCase() !== cleaned.toLowerCase()),
+      ].slice(0, MAX_RECENT_SEARCHES);
+      saveRecentSearches(next);
+      return next;
+    });
+  }, []);
+
+  const handleClearRecentSearches = useCallback(() => {
+    setRecentSearches([]);
+    try {
+      window.localStorage.removeItem(RECENT_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+
   const runSearch = useCallback(
-    async (usernameInput) => {
+    async (usernameInput, scopeOverride) => {
       const cleaned = String(usernameInput ?? query).trim().replace(/^@/, '');
+      const activeScope = scopeOverride || scope;
       setValidationError('');
       setApiError('');
 
@@ -127,9 +233,11 @@ export default function App() {
       setQuery(cleaned);
 
       try {
-        const res = await fetch(`${API_BASE}/github/${encodeURIComponent(cleaned)}`, {
-          signal: controller.signal,
-        });
+        const queryParams = activeScope !== 'all' ? `?scope=${encodeURIComponent(activeScope)}` : '';
+        const res = await fetch(
+          `${API_BASE}/github/${encodeURIComponent(cleaned)}${queryParams}`,
+          { signal: controller.signal }
+        );
         const data = await res.json().catch(() => ({}));
 
         if (!res.ok) {
@@ -151,6 +259,7 @@ export default function App() {
         setRepoSearch('');
         setSelectedLanguage('All');
         setSortBy('stars');
+        recordRecentSearch(data.profile?.login || cleaned);
         fetchHistory();
       } catch (err) {
         if (err.name === 'AbortError') return;
@@ -164,7 +273,7 @@ export default function App() {
         }
       }
     },
-    [query, fetchHistory]
+    [query, scope, recordRecentSearch, fetchHistory]
   );
 
   const handleSubmit = (e) => {
@@ -257,7 +366,35 @@ export default function App() {
   const profile = result?.profile || null;
 
   return (
-    <div className="surface-bg relative flex min-h-screen flex-col">
+    <div className="surface-bg relative flex min-h-screen flex-col overflow-x-clip">
+      {/* Subtle non-interactive background depth layers */}
+      <div className="bg-hero-glow" aria-hidden="true" />
+      <div className="bg-dot-grid" aria-hidden="true" />
+      <div className="bg-heatmap-strip" aria-hidden="true">
+        <svg
+          viewBox={`0 0 ${HEATMAP_COLS * 14} ${HEATMAP_ROWS * 14}`}
+          className="h-auto w-full"
+          preserveAspectRatio="xMidYMid meet"
+        >
+          {HEATMAP_CELLS.map(({ col, row, level }) => (
+            <rect
+              key={`${col}-${row}`}
+              x={col * 14 + 2}
+              y={row * 14 + 2}
+              width="10"
+              height="10"
+              rx="2.5"
+              fill={
+                level === 0
+                  ? 'var(--line-subtle)'
+                  : `rgba(var(--hero-glow-rgb), ${level === 1 ? 0.3 : level === 2 ? 0.58 : 0.9})`
+              }
+            />
+          ))}
+        </svg>
+      </div>
+      <div className="bg-vignette" aria-hidden="true" />
+
       <CursorGlow enabled={canAnimate} />
 
       <Navbar
@@ -276,17 +413,17 @@ export default function App() {
         {/* Search Hero */}
         <section
           className={`mx-auto max-w-2xl text-center transition-all duration-300 ${
-            profile ? 'pt-10 pb-8 sm:pt-12' : 'pt-20 pb-14 sm:pt-28 sm:pb-20'
+            profile ? 'pt-8 pb-6 sm:pt-10' : 'pt-14 pb-10 sm:pt-20 sm:pb-12'
           }`}
         >
           <h1 className="text-3xl font-semibold tracking-tight text-main sm:text-[2.35rem]">
             Find Any GitHub Profile
           </h1>
-          <p className="mt-3 text-[15px] leading-relaxed text-muted sm:text-base">
+          <p className="mt-2.5 text-[15px] leading-relaxed text-muted sm:text-base">
             Discover developers and explore their work.
           </p>
 
-          <form onSubmit={handleSubmit} className="mt-8" noValidate>
+          <form onSubmit={handleSubmit} className="mt-6" noValidate>
             <div className="flex flex-col gap-2.5 sm:flex-row">
               <div className="relative flex-1">
                 <Search
@@ -307,9 +444,9 @@ export default function App() {
                   spellCheck="false"
                   aria-label="GitHub username"
                   aria-invalid={Boolean(validationError)}
-                  className="input-theme h-12 w-full rounded-xl pr-10 pl-11 text-[15px]"
+                  className="input-theme h-12 w-full rounded-xl pr-24 pl-11 text-[15px]"
                 />
-                {query && (
+                {query ? (
                   <button
                     type="button"
                     onClick={() => {
@@ -322,6 +459,18 @@ export default function App() {
                   >
                     <X size={15} />
                   </button>
+                ) : (
+                  <span
+                    className="pointer-events-none absolute top-1/2 right-3 hidden -translate-y-1/2 items-center gap-1 sm:inline-flex"
+                    aria-hidden="true"
+                  >
+                    <kbd className="kbd-hint rounded-md px-1.5 py-0.5 font-mono text-[11px] leading-none">
+                      /
+                    </kbd>
+                    <kbd className="kbd-hint rounded-md px-1.5 py-0.5 font-mono text-[11px] leading-none">
+                      {isMac ? '⌘K' : 'Ctrl K'}
+                    </kbd>
+                  </span>
                 )}
               </div>
 
@@ -347,7 +496,7 @@ export default function App() {
             {validationError && (
               <p
                 role="alert"
-                className="mt-3 flex items-center justify-center gap-1.5 text-sm text-accent-light"
+                className="mt-2.5 flex items-center justify-center gap-1.5 text-sm text-accent-light"
               >
                 <AlertCircle size={15} aria-hidden="true" />
                 {validationError}
@@ -355,25 +504,103 @@ export default function App() {
             )}
           </form>
 
-          {/* Optional MongoDB Recent Search History */}
-          {history.length > 0 && (
-            <div className="mt-6 flex flex-wrap items-center justify-center gap-2">
-              <span className="inline-flex items-center gap-1 text-xs text-muted">
-                <Clock size={12} aria-hidden="true" />
-                Recent:
-              </span>
-              {history.slice(0, 8).map((item) => (
+          {/* Try chips + Scope pills */}
+          <div className="mt-4 flex flex-col items-center gap-3">
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <span className="text-xs font-medium text-muted">Try:</span>
+              {TRY_USERS.map((user) => (
                 <button
-                  key={item.username}
+                  key={user}
                   type="button"
-                  onClick={() => runSearch(item.username)}
-                  className="btn-theme-outline cursor-pointer rounded-full px-3 py-1 font-mono text-xs text-muted"
+                  onClick={() => runSearch(user)}
+                  disabled={loading}
+                  className="chip-pill cursor-pointer rounded-full px-3 py-1 font-mono text-xs disabled:opacity-60"
                 >
-                  {item.username}
+                  {user}
                 </button>
               ))}
             </div>
-          )}
+
+            <div
+              className="inline-flex items-center gap-1 rounded-full border border-theme p-1"
+              style={{ backgroundColor: 'color-mix(in srgb, var(--bg-secondary) 85%, transparent)' }}
+              role="group"
+              aria-label="Search scope"
+            >
+              {SCOPES.map((item) => {
+                const active = scope === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => {
+                      setScope(item.id);
+                      if (query.trim() && USERNAME_REGEX.test(query.trim().replace(/^@/, ''))) {
+                        runSearch(query, item.id);
+                      }
+                    }}
+                    className={`scope-pill cursor-pointer rounded-full px-3 py-1 text-xs font-medium ${
+                      active ? 'scope-pill-active' : ''
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Recent searches strip (persisted in localStorage) */}
+            {recentSearches.length > 0 && (
+              <div className="flex flex-wrap items-center justify-center gap-1.5">
+                <span className="inline-flex items-center gap-1 text-xs text-muted">
+                  <Clock size={12} aria-hidden="true" />
+                  Recent:
+                </span>
+                {recentSearches.map((username) => (
+                  <button
+                    key={username}
+                    type="button"
+                    onClick={() => runSearch(username)}
+                    className="btn-theme-outline cursor-pointer rounded-full px-2.5 py-0.5 font-mono text-[11px] text-muted"
+                  >
+                    {username}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={handleClearRecentSearches}
+                  className="ml-1 cursor-pointer text-[11px] font-medium text-muted underline-offset-2 transition-colors hover:text-[var(--accent-light)] hover:underline"
+                >
+                  Clear
+                </button>
+              </div>
+            )}
+
+            {/* Compact status line (no extra blocking fetches) */}
+            <p className="flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-[11.5px] text-muted">
+              <span>Scope: {SCOPES.find((s) => s.id === scope)?.label}</span>
+              <span aria-hidden="true">·</span>
+              <span>{recentSearches.length}/5 recent saved</span>
+              {result?.rateLimit?.remaining != null && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    {result.cached ? 'Cached response' : 'Live response'}
+                    {result.rateLimit.limit != null
+                      ? ` · ${result.rateLimit.remaining}/${result.rateLimit.limit} API calls left`
+                      : ` · ${result.rateLimit.remaining} API calls left`}
+                  </span>
+                </>
+              )}
+              {result?.rateLimit?.remaining == null && history.length > 0 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>{history.length} in DB history</span>
+                </>
+              )}
+            </p>
+          </div>
         </section>
 
         {/* Loading State */}
